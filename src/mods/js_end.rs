@@ -232,7 +232,7 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
       username: opts.username || null,
       max_resolution: !!cfg().download_max_resolution
     }});
-    showToast("Download iniciado (" + opts.mediaType + ")");
+    showToast("Download started (" + opts.mediaType + (opts.source ? " \u00b7 " + opts.source : "") + ")");
   }}
 
   // ── Lightbox for Photos, Videos, Profile Pic Zoom & Disappearing Media ──
@@ -837,6 +837,17 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
     }}
   }}
 
+  // Story pks exceed 2^53, so JSON-number pks lose precision in JSON.parse and
+  // string equality against the URL pk can silently fail. Leading digits stay
+  // intact after rounding, so fall back to a 14-digit prefix comparison.
+  function storyPkMatches(pk, rawId, storyPk) {{
+    if (!storyPk) return false;
+    const p = String(pk === undefined || pk === null ? "" : pk);
+    const idPk = String(rawId === undefined || rawId === null ? "" : rawId).split("_")[0];
+    if (p === storyPk || idPk === storyPk) return true;
+    return p.length >= 14 && storyPk.length >= 14 && p.slice(0, 14) === storyPk.slice(0, 14);
+  }}
+
   async function resolveActiveStoryMedia(wantMusic) {{
     const pathParts = location.pathname.split("/").filter(Boolean);
     const isUserStory = pathParts[0] === "stories" && pathParts[1] && pathParts[1] !== "highlights";
@@ -856,22 +867,42 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
       if (img) {{
         const url = resolveBestMediaUrl(img);
         if (url && url.indexOf("blob:") !== 0) {{
-          return {{ url: url, mediaType: "story", audioUrl: null, username: username }};
+          return {{ url: url, mediaType: "story", audioUrl: null, username: username, source: "dom_image" }};
         }}
       }}
     }}
 
     const reg = window.__instafastMediaRegistry;
-    if (storyPk && reg && (reg.has(storyPk) || reg.has("story:" + storyPk))) {{
-      const exact = reg.get(reg.has(storyPk) ? storyPk : "story:" + storyPk);
-      const url = exact.videoUrl || exact.imageUrl;
-      if (url) {{
-        return {{
-          url: url,
-          mediaType: wantMusic && exact.audioUrl ? "story_music" : "story",
-          audioUrl: wantMusic ? exact.audioUrl : null,
-          username: exact.username || username
-        }};
+    if (storyPk && reg) {{
+      let exact = null;
+      if (reg.has(storyPk)) exact = reg.get(storyPk);
+      else if (reg.has("story:" + storyPk)) exact = reg.get("story:" + storyPk);
+      if (!exact) {{
+        // Registry keys may hold JSON-number pks rounded above 2^53; compare
+        // leading digits within the same user's story entries as a fallback.
+        for (const value of reg.values()) {{
+          if (
+            value && (value.mediaType === "story" || value.mediaType === "story_music") &&
+            value.username && username &&
+            value.username.toLowerCase() === username.toLowerCase() &&
+            storyPkMatches(value.pk, value.idPk, storyPk)
+          ) {{
+            exact = value;
+            break;
+          }}
+        }}
+      }}
+      if (exact) {{
+        const url = exact.videoUrl || exact.imageUrl;
+        if (url) {{
+          return {{
+            url: url,
+            mediaType: wantMusic && exact.audioUrl ? "story_music" : "story",
+            audioUrl: wantMusic ? exact.audioUrl : null,
+            username: exact.username || username,
+            source: "registry_pk"
+          }};
+        }}
       }}
     }}
 
@@ -886,7 +917,8 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
           url: url,
           mediaType: wantMusic && entry.audioUrl ? "story_music" : "story",
           audioUrl: wantMusic ? entry.audioUrl : null,
-          username: username
+          username: username,
+          source: "registry_user"
         }};
       }}
     }}
@@ -911,19 +943,21 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
                 (reelData && reelData.reels_media && reelData.reels_media[0]);
               const items = reel && Array.isArray(reel.items) ? reel.items : [];
               let item = null;
-              if (storyPk) {{
+              for (let i = 0; i < items.length && !item; i++) {{
+                const candidate = items[i];
+                if (candidate && storyPkMatches(candidate.pk, candidate.id, storyPk)) item = candidate;
+              }}
+              if (!item) {{
+                // No pk match: pick the story the viewer opens on, i.e. the
+                // oldest item newer than the reel's last seen timestamp. Using
+                // taken_at keeps this independent of the items array order.
+                const seenAt = Number(reel && reel.seen) || 0;
                 for (let i = 0; i < items.length; i++) {{
                   const candidate = items[i];
-                  if (!candidate) continue;
-                  const candPk = String(candidate.pk === undefined || candidate.pk === null ? "" : candidate.pk);
-                  const candIdPk = String(candidate.id === undefined || candidate.id === null ? "" : candidate.id).split("_")[0];
-                  if (candPk === storyPk || candIdPk === storyPk) {{
-                    item = candidate;
-                    break;
-                  }}
+                  const taken = Number(candidate && candidate.taken_at) || 0;
+                  if (taken > seenAt && (!item || taken < (Number(item.taken_at) || 0))) item = candidate;
                 }}
               }}
-              if (!item) item = items[0];
               if (item) {{
                 const vUrl = item.video_versions && item.video_versions[0] && item.video_versions[0].url;
                 const iUrl = item.image_versions2 && item.image_versions2.candidates && item.image_versions2.candidates[0] && item.image_versions2.candidates[0].url;
@@ -934,7 +968,8 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
                     url: vUrl || iUrl,
                     mediaType: wantMusic && aUrl ? "story_music" : "story",
                     audioUrl: wantMusic ? aUrl : null,
-                    username: username
+                    username: username,
+                    source: "api"
                   }};
                 }}
               }}
@@ -948,7 +983,7 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
     if (fallbackImg) {{
       const u = resolveBestMediaUrl(fallbackImg);
       if (u && u.indexOf("blob:") !== 0) {{
-        return {{ url: u, mediaType: "story", audioUrl: null, username: username }};
+        return {{ url: u, mediaType: "story", audioUrl: null, username: username, source: "dom_fallback" }};
       }}
     }}
     return null;
@@ -1332,7 +1367,7 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
             showToast("Resolvendo Story...");
             const res = await resolveActiveStoryMedia(false);
             if (res && res.url) {{
-              triggerDownload({{ url: res.url, mediaType: res.mediaType, audioUrl: res.audioUrl, username: res.username }});
+              triggerDownload({{ url: res.url, mediaType: res.mediaType, audioUrl: res.audioUrl, username: res.username, source: res.source }});
             }} else {{
               showToast(tr("Could not find this Story's media", "Não foi possível localizar a mídia deste Story"));
             }}
@@ -1351,7 +1386,7 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
             showToast(tr("Resolving Story + Music...", "Resolvendo Story + Música..."));
             const res = await resolveActiveStoryMedia(true);
             if (res && res.url) {{
-              triggerDownload({{ url: res.url, mediaType: res.mediaType, audioUrl: res.audioUrl, username: res.username }});
+              triggerDownload({{ url: res.url, mediaType: res.mediaType, audioUrl: res.audioUrl, username: res.username, source: res.source }});
             }} else {{
               showToast(tr("Could not find this Story's audio", "Não foi possível localizar o áudio deste Story"));
             }}

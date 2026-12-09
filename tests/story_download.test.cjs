@@ -16,6 +16,7 @@ function sliceBetween(startMarker, endMarker) {
 }
 
 const body = [
+  sliceBetween('  function storyPkMatches', '  async function resolveActiveStoryMedia'),
   sliceBetween('  async function resolveActiveStoryMedia', '  function isArticleCarousel'),
   sliceBetween('  function pickLargestVisibleImage', '  function extractShortcodeFromElement'),
   sliceBetween('  function resolveBestMediaUrl', '  function isDownloadEnabledForType'),
@@ -101,6 +102,7 @@ test('downloads the story segment currently being viewed, not the newest one', a
   assert.equal(res.url, 'https://cdn/story_2.mp4');
   assert.equal(res.mediaType, 'story');
   assert.equal(res.username, 'alice');
+  assert.equal(res.source, 'registry_pk');
 });
 
 test('downloads story + music for the current segment even for photo stories', async () => {
@@ -109,18 +111,84 @@ test('downloads story + music for the current segment even for photo stories', a
   assert.equal(res.url, 'https://cdn/story_3.jpg');
   assert.equal(res.audioUrl, 'https://cdn/song.m4a');
   assert.equal(res.mediaType, 'story_music');
+  assert.equal(res.source, 'registry_pk');
 });
 
 test('falls back to reels_media and matches the viewed story pk when the registry is cold', async () => {
   const { resolve } = build({ pathname: '/stories/alice/23404/', fetchImpl: reelsMediaFetch });
   const res = await resolve(false);
   assert.equal(res.url, 'https://cdn/story_3.jpg');
+  assert.equal(res.source, 'api');
+});
+
+test('matches pks that lost precision as JSON numbers above 2^53', async () => {
+  // A real 19-digit pk is not representable as a JS number: JSON.parse rounds
+  // it, so String(pk) from the API differs from the exact pk in the URL.
+  const urlPk = '3021839485930485958';
+  const fetchImpl = async (url) => {
+    if (url.includes('web_profile_info')) {
+      return { ok: true, json: async () => ({ data: { user: { id: '111' } } }) };
+    }
+    if (url.includes('reels_media')) {
+      return {
+        ok: true,
+        json: async () => ({
+          reels: {
+            '111': {
+              items: [
+                { pk: 3021839485930485958, video_versions: [{ url: 'https://cdn/story_1.mp4' }] },
+              ],
+            },
+          },
+        }),
+      };
+    }
+    return { ok: false };
+  };
+  const { resolve } = build({ pathname: '/stories/alice/' + urlPk + '/', fetchImpl });
+  const res = await resolve(false);
+  assert.equal(res.url, 'https://cdn/story_1.mp4');
+  assert.equal(res.source, 'api');
+});
+
+test('without a pk match, downloads the first unseen story regardless of items order', async () => {
+  // Ghost mode keeps the seen timestamp stale, so the viewer opens on the
+  // oldest unseen item; taken_at must decide, never the array order.
+  const fetchImpl = async (url) => {
+    if (url.includes('web_profile_info')) {
+      return { ok: true, json: async () => ({ data: { user: { id: '111' } } }) };
+    }
+    if (url.includes('reels_media')) {
+      return {
+        ok: true,
+        json: async () => ({
+          reels: {
+            '111': {
+              seen: 250,
+              items: [
+                { pk: '4', taken_at: 400, video_versions: [{ url: 'https://cdn/story_newest.mp4' }] },
+                { pk: '1', taken_at: 100, video_versions: [{ url: 'https://cdn/story_seen_1.mp4' }] },
+                { pk: '3', taken_at: 300, video_versions: [{ url: 'https://cdn/story_unseen_first.mp4' }] },
+                { pk: '2', taken_at: 200, video_versions: [{ url: 'https://cdn/story_seen_2.mp4' }] },
+              ],
+            },
+          },
+        }),
+      };
+    }
+    return { ok: false };
+  };
+  const { resolve } = build({ pathname: '/stories/alice/', fetchImpl });
+  const res = await resolve(false);
+  assert.equal(res.url, 'https://cdn/story_unseen_first.mp4');
+  assert.equal(res.source, 'api');
 });
 
 test('keeps the username-registry fallback when the URL has no story pk', async () => {
   const { resolve } = build({ registryEntries: trayIntercepted('alice'), pathname: '/stories/alice/' });
   const res = await resolve(false);
   assert.equal(res.url, 'https://cdn/story_4.mp4');
+  assert.equal(res.source, 'registry_user');
 });
 
 test('prefers the visible story image for plain photo story downloads', async () => {
@@ -131,6 +199,7 @@ test('prefers the visible story image for plain photo story downloads', async ()
   });
   const res = await resolve(false);
   assert.equal(res.url, 'https://cdn/story_3.jpg');
+  assert.equal(res.source, 'dom_image');
 });
 
 test('does not resolve highlight routes as user stories', async () => {

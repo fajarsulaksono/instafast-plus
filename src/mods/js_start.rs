@@ -2544,7 +2544,9 @@ pub fn build_js_start(config: &AppConfig, session_nonce: &str) -> String {
   }}
 
   function scheduleMediaRegistryInspect(url, rawText) {{
-    if (!rawText || typeof rawText !== "string" || rawText.length > 900000) return;
+    // Story trays embed every user's full reel and can exceed 900 KB; keep the
+    // cap generous so their story items still land in the media registry.
+    if (!rawText || typeof rawText !== "string" || rawText.length > 3000000) return;
     if (
       rawText.indexOf("video_versions") === -1 &&
       rawText.indexOf("reels_media") === -1 &&
@@ -2619,14 +2621,18 @@ pub fn build_js_start(config: &AppConfig, session_nonce: &str) -> String {
         username: username || null,
         mediaType: isStory ? (audioUrl ? "story_music" : "story") : isReel ? "reel" : (videoUrl ? "feed_video" : "feed_photo")
       }};
+      // Keep the media ids on the entry: JSON-number pks lose precision above
+      // 2^53, so the resolver may need to compare them leniently.
+      if (node.pk !== undefined && node.pk !== null) entry.pk = String(node.pk);
+      const entryIdPk = String(node.id === undefined || node.id === null ? "" : node.id).split("_")[0];
+      if (/^\d{{5,}}$/.test(entryIdPk)) entry.idPk = entryIdPk;
       if (node.code) registrySet(String(node.code), entry);
       if (node.pk) registrySet(String(node.pk), entry);
       if (isStory && username) registrySet(String(username).toLowerCase() + ":story", entry);
       // Stories are keyed per media id so the resolver can pick the exact story
       // currently being viewed instead of the last item registered for the user.
       if (isStory && node.pk) registrySet("story:" + String(node.pk), entry);
-      const storyIdPk = String(node.id === undefined || node.id === null ? "" : node.id).split("_")[0];
-      if (isStory && /^\d{{5,}}$/.test(storyIdPk)) registrySet("story:" + storyIdPk, entry);
+      if (isStory && /^\d{{5,}}$/.test(entryIdPk)) registrySet("story:" + entryIdPk, entry);
     }}
 
     for (const key of Object.keys(node)) {{
