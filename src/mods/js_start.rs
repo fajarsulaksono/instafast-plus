@@ -2591,6 +2591,13 @@ pub fn build_js_start(config: &AppConfig, session_nonce: &str) -> String {
       friendshipSet(username, {{ followed_by: !!node.followed_by, following: !!node.following }});
     }}
 
+    // Reel containers (tray items / reels_media) carry the last seen timestamp;
+    // the viewer opens a user's reel on the oldest item newer than it.
+    const seenTs = Number(node.seen);
+    if (username && seenTs > 0 && Array.isArray(node.items)) {{
+      registrySet(String(username).toLowerCase() + ":reel_seen", seenTs);
+    }}
+
     const videoVersions = Array.isArray(node.video_versions) ? node.video_versions : null;
     const imageCandidates =
       node.image_versions2 && Array.isArray(node.image_versions2.candidates)
@@ -2626,6 +2633,9 @@ pub fn build_js_start(config: &AppConfig, session_nonce: &str) -> String {
       if (node.pk !== undefined && node.pk !== null) entry.pk = String(node.pk);
       const entryIdPk = String(node.id === undefined || node.id === null ? "" : node.id).split("_")[0];
       if (/^\d{{5,}}$/.test(entryIdPk)) entry.idPk = entryIdPk;
+      // taken_at orders a user's story items chronologically for the resolver.
+      const entryTakenAt = Number(node.taken_at);
+      if (entryTakenAt > 0) entry.takenAt = entryTakenAt;
       if (node.code) registrySet(String(node.code), entry);
       if (node.pk) registrySet(String(node.pk), entry);
       if (isStory && username) registrySet(String(username).toLowerCase() + ":story", entry);

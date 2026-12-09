@@ -848,6 +848,38 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
     return p.length >= 14 && storyPk.length >= 14 && p.slice(0, 14) === storyPk.slice(0, 14);
   }}
 
+  // The story viewer opens a user's reel on the oldest item newer than the
+  // reel's last seen timestamp (its oldest item when everything was already
+  // seen). Resolves that story from registry entries alone, which keeps pk-less
+  // viewer URLs (the reel's opening segment) downloadable.
+  function resolveRegistryStoryOpen(reg, username) {{
+    if (!reg || !username) return null;
+    const lower = username.toLowerCase();
+    const seenKey = lower + ":reel_seen";
+    const seenAt = reg.has(seenKey) ? (Number(reg.get(seenKey)) || 0) : 0;
+    let oldestUnseen = null;
+    let oldestUnseenTaken = 0;
+    let oldestAny = null;
+    let oldestAnyTaken = 0;
+    for (const value of reg.values()) {{
+      if (!value || typeof value !== "object") continue;
+      if (value.mediaType !== "story" && value.mediaType !== "story_music") continue;
+      if (!value.username || value.username.toLowerCase() !== lower) continue;
+      if (!(value.videoUrl || value.imageUrl)) continue;
+      const taken = Number(value.takenAt) || 0;
+      if (taken <= 0) continue;
+      if (!oldestAny || taken < oldestAnyTaken) {{
+        oldestAny = value;
+        oldestAnyTaken = taken;
+      }}
+      if (taken > seenAt && (!oldestUnseen || taken < oldestUnseenTaken)) {{
+        oldestUnseen = value;
+        oldestUnseenTaken = taken;
+      }}
+    }}
+    return oldestUnseen || oldestAny;
+  }}
+
   async function resolveActiveStoryMedia(wantMusic) {{
     const pathParts = location.pathname.split("/").filter(Boolean);
     const isUserStory = pathParts[0] === "stories" && pathParts[1] && pathParts[1] !== "highlights";
@@ -906,20 +938,21 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
       }}
     }}
 
-    // The username-keyed registry entry is overwritten by every story item seen
-    // in tray/reels_media responses, so it ends up holding the user's LAST story.
-    // Only trust it when the URL has no story pk to match against.
-    if (username && !storyPk && reg && reg.has(username.toLowerCase() + ":story")) {{
-      const entry = reg.get(username.toLowerCase() + ":story");
-      const url = entry.videoUrl || entry.imageUrl;
-      if (url) {{
-        return {{
-          url: url,
-          mediaType: wantMusic && entry.audioUrl ? "story_music" : "story",
-          audioUrl: wantMusic ? entry.audioUrl : null,
-          username: username,
-          source: "registry_user"
-        }};
+    // Pk-less viewer URLs show the reel's opening segment: resolve it from
+    // registry entries (oldest unseen, or oldest when everything was seen).
+    if (username && !storyPk) {{
+      const opening = resolveRegistryStoryOpen(reg, username);
+      if (opening) {{
+        const url = opening.videoUrl || opening.imageUrl;
+        if (url) {{
+          return {{
+            url: url,
+            mediaType: wantMusic && opening.audioUrl ? "story_music" : "story",
+            audioUrl: wantMusic ? opening.audioUrl : null,
+            username: opening.username || username,
+            source: "registry_open"
+          }};
+        }}
       }}
     }}
 
@@ -957,6 +990,15 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
                   const taken = Number(candidate && candidate.taken_at) || 0;
                   if (taken > seenAt && (!item || taken < (Number(item.taken_at) || 0))) item = candidate;
                 }}
+                if (!item) {{
+                  // Everything already seen: the viewer reopens the reel at its
+                  // oldest item, so fall back to that instead of failing.
+                  for (let i = 0; i < items.length; i++) {{
+                    const candidate = items[i];
+                    const taken = Number(candidate && candidate.taken_at) || 0;
+                    if (taken > 0 && (!item || taken < (Number(item.taken_at) || 0))) item = candidate;
+                  }}
+                }}
               }}
               if (item) {{
                 const vUrl = item.video_versions && item.video_versions[0] && item.video_versions[0].url;
@@ -977,6 +1019,23 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
           }}
         }}
       }} catch (_) {{}}
+    }}
+
+    // Last resort for pk-less URLs: the username-keyed registry entry is
+    // overwritten by every story item seen in tray/reels_media responses, so it
+    // holds the user's LAST story — better than failing, but never preferred.
+    if (username && !storyPk && reg && reg.has(username.toLowerCase() + ":story")) {{
+      const entry = reg.get(username.toLowerCase() + ":story");
+      const url = entry.videoUrl || entry.imageUrl;
+      if (url) {{
+        return {{
+          url: url,
+          mediaType: wantMusic && entry.audioUrl ? "story_music" : "story",
+          audioUrl: wantMusic ? entry.audioUrl : null,
+          username: username,
+          source: "registry_user"
+        }};
+      }}
     }}
 
     const fallbackImg = pickLargestVisibleImage(document);

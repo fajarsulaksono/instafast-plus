@@ -16,7 +16,8 @@ function sliceBetween(startMarker, endMarker) {
 }
 
 const body = [
-  sliceBetween('  function storyPkMatches', '  async function resolveActiveStoryMedia'),
+  sliceBetween('  function storyPkMatches', '  function resolveRegistryStoryOpen'),
+  sliceBetween('  function resolveRegistryStoryOpen', '  async function resolveActiveStoryMedia'),
   sliceBetween('  async function resolveActiveStoryMedia', '  function isArticleCarousel'),
   sliceBetween('  function pickLargestVisibleImage', '  function extractShortcodeFromElement'),
   sliceBetween('  function resolveBestMediaUrl', '  function isDownloadEnabledForType'),
@@ -181,6 +182,63 @@ test('without a pk match, downloads the first unseen story regardless of items o
   const { resolve } = build({ pathname: '/stories/alice/', fetchImpl });
   const res = await resolve(false);
   assert.equal(res.url, 'https://cdn/story_unseen_first.mp4');
+  assert.equal(res.source, 'api');
+});
+
+// Registry entries carrying taken_at + the reel's seen timestamp, as the
+// media-registry walk stores them from tray / reels_media responses.
+const registryWithTaken = (username, seen) => {
+  const entries = [
+    ['story:301', { videoUrl: 'https://cdn/story_1.mp4', imageUrl: null, audioUrl: null, username, mediaType: 'story', takenAt: 100 }],
+    ['story:302', { videoUrl: 'https://cdn/story_2.mp4', imageUrl: null, audioUrl: null, username, mediaType: 'story', takenAt: 200 }],
+    ['story:303', { videoUrl: 'https://cdn/story_3.mp4', imageUrl: null, audioUrl: null, username, mediaType: 'story', takenAt: 300 }],
+    ['story:304', { videoUrl: 'https://cdn/story_4.mp4', imageUrl: null, audioUrl: null, username, mediaType: 'story', takenAt: 400 }],
+  ];
+  if (seen !== null) entries.unshift([username + ':reel_seen', seen]);
+  return entries;
+};
+
+test('resolves the reel opening story from the registry for pk-less URLs', async () => {
+  // Stories 1-2 already seen: the viewer opens on story 3 (oldest unseen).
+  const { resolve } = build({ registryEntries: registryWithTaken('alice', 250), pathname: '/stories/alice/' });
+  const res = await resolve(false);
+  assert.equal(res.url, 'https://cdn/story_3.mp4');
+  assert.equal(res.source, 'registry_open');
+});
+
+test('when every story was already seen, the viewer reopens at the oldest one', async () => {
+  const { resolve } = build({ registryEntries: registryWithTaken('alice', 500), pathname: '/stories/alice/' });
+  const res = await resolve(false);
+  assert.equal(res.url, 'https://cdn/story_1.mp4');
+  assert.equal(res.source, 'registry_open');
+});
+
+test('api fallback also reopens at the oldest story when everything was seen', async () => {
+  const fetchImpl = async (url) => {
+    if (url.includes('web_profile_info')) {
+      return { ok: true, json: async () => ({ data: { user: { id: '111' } } }) };
+    }
+    if (url.includes('reels_media')) {
+      return {
+        ok: true,
+        json: async () => ({
+          reels: {
+            '111': {
+              seen: 500,
+              items: [
+                { pk: '301', taken_at: 100, video_versions: [{ url: 'https://cdn/story_1.mp4' }] },
+                { pk: '304', taken_at: 400, video_versions: [{ url: 'https://cdn/story_4.mp4' }] },
+              ],
+            },
+          },
+        }),
+      };
+    }
+    return { ok: false };
+  };
+  const { resolve } = build({ pathname: '/stories/alice/', fetchImpl });
+  const res = await resolve(false);
+  assert.equal(res.url, 'https://cdn/story_1.mp4');
   assert.equal(res.source, 'api');
 });
 
