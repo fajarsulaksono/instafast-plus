@@ -2622,6 +2622,11 @@ pub fn build_js_start(config: &AppConfig, session_nonce: &str) -> String {
       if (node.code) registrySet(String(node.code), entry);
       if (node.pk) registrySet(String(node.pk), entry);
       if (isStory && username) registrySet(String(username).toLowerCase() + ":story", entry);
+      // Stories are keyed per media id so the resolver can pick the exact story
+      // currently being viewed instead of the last item registered for the user.
+      if (isStory && node.pk) registrySet("story:" + String(node.pk), entry);
+      const storyIdPk = String(node.id === undefined || node.id === null ? "" : node.id).split("_")[0];
+      if (isStory && /^\d{{5,}}$/.test(storyIdPk)) registrySet("story:" + storyIdPk, entry);
     }}
 
     for (const key of Object.keys(node)) {{

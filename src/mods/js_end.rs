@@ -839,9 +839,11 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
 
   async function resolveActiveStoryMedia(wantMusic) {{
     const pathParts = location.pathname.split("/").filter(Boolean);
-    const username = pathParts[0] === "stories" && pathParts[1] && pathParts[1] !== "highlights"
-      ? pathParts[1]
-      : null;
+    const isUserStory = pathParts[0] === "stories" && pathParts[1] && pathParts[1] !== "highlights";
+    const username = isUserStory ? pathParts[1] : null;
+    // Story viewer URLs carry the current media id (/stories/user/<pk>/), which
+    // lets us resolve the exact story on screen instead of the newest one.
+    const storyPk = isUserStory && pathParts[2] && /^\d{{5,}}$/.test(pathParts[2]) ? pathParts[2] : null;
 
     const videos = Array.from(document.querySelectorAll("video")).filter(function (v) {{
       const r = v.getBoundingClientRect();
@@ -860,7 +862,23 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
     }}
 
     const reg = window.__instafastMediaRegistry;
-    if (username && reg && reg.has(username.toLowerCase() + ":story")) {{
+    if (storyPk && reg && (reg.has(storyPk) || reg.has("story:" + storyPk))) {{
+      const exact = reg.get(reg.has(storyPk) ? storyPk : "story:" + storyPk);
+      const url = exact.videoUrl || exact.imageUrl;
+      if (url) {{
+        return {{
+          url: url,
+          mediaType: wantMusic && exact.audioUrl ? "story_music" : "story",
+          audioUrl: wantMusic ? exact.audioUrl : null,
+          username: exact.username || username
+        }};
+      }}
+    }}
+
+    // The username-keyed registry entry is overwritten by every story item seen
+    // in tray/reels_media responses, so it ends up holding the user's LAST story.
+    // Only trust it when the URL has no story pk to match against.
+    if (username && !storyPk && reg && reg.has(username.toLowerCase() + ":story")) {{
       const entry = reg.get(username.toLowerCase() + ":story");
       const url = entry.videoUrl || entry.imageUrl;
       if (url) {{
@@ -892,7 +910,20 @@ pub fn build_js_end(config: &AppConfig, session_nonce: &str) -> String {
               const reel = (reelData && reelData.reels && reelData.reels[uid]) ||
                 (reelData && reelData.reels_media && reelData.reels_media[0]);
               const items = reel && Array.isArray(reel.items) ? reel.items : [];
-              const item = items[0];
+              let item = null;
+              if (storyPk) {{
+                for (let i = 0; i < items.length; i++) {{
+                  const candidate = items[i];
+                  if (!candidate) continue;
+                  const candPk = String(candidate.pk === undefined || candidate.pk === null ? "" : candidate.pk);
+                  const candIdPk = String(candidate.id === undefined || candidate.id === null ? "" : candidate.id).split("_")[0];
+                  if (candPk === storyPk || candIdPk === storyPk) {{
+                    item = candidate;
+                    break;
+                  }}
+                }}
+              }}
+              if (!item) item = items[0];
               if (item) {{
                 const vUrl = item.video_versions && item.video_versions[0] && item.video_versions[0].url;
                 const iUrl = item.image_versions2 && item.image_versions2.candidates && item.image_versions2.candidates[0] && item.image_versions2.candidates[0].url;
