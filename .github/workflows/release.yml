@@ -91,9 +91,6 @@ jobs:
           path: dist/*.zip
 
   build-macos:
-    # Skip on PRs: macOS arm64 hosted runners are frequently capacity-constrained
-    # and PRs don't need release artifacts. Tag builds and manual runs keep it.
-    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
